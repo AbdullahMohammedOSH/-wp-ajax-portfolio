@@ -1,0 +1,413 @@
+<?php
+/**
+ * Plugin Name: Smart AJAX Portfolio Grid
+ * Plugin URI: https://github.com/yourusername/wp-ajax-portfolio
+ * Description: A secure, lightweight, and high-performance custom WordPress plugin that registers a CPT and displays projects using a dynamic AJAX filterable grid.
+ * Version: 1.0.0
+ * Author: Your Name
+ * Author URI: https://yourportfolio.com
+ * License: GPL2
+ * Text Domain: wp-ajax-portfolio
+ */
+
+// Block direct access to the file for security
+if ( ! defined( 'ABSPATH' ) ) {
+    exit;
+}
+
+/**
+ * Main Plugin Class
+ * Built using OOP standards to prevent global scope pollution
+ */
+class WP_Smart_AJAX_Portfolio {
+
+    /**
+     * Constructor - Hook into WordPress Actions and Filters
+     */
+    public function __construct() {
+        // Register Custom Post Type and Taxonomy
+        add_action( 'init', array( $this, 'register_portfolio_cpt' ) );
+        add_action( 'init', array( $this, 'register_portfolio_taxonomy' ) );
+
+        // Add Custom Meta Boxes for rich database fields (Client name, Project link)
+        add_action( 'add_meta_boxes', array( $this, 'add_portfolio_meta_boxes' ) );
+        add_action( 'save_post', array( $this, 'save_portfolio_meta_data' ) );
+
+        // Enqueue frontend scripts (AJAX & Custom styles)
+        add_action( 'wp_enqueue_scripts', array( $this, 'enqueue_frontend_assets' ) );
+
+        // Register AJAX endpoints (for logged-in and guest users)
+        add_action( 'wp_ajax_filter_portfolio', array( $this, 'handle_portfolio_ajax_filter' ) );
+        add_action( 'wp_ajax_nopriv_filter_portfolio', array( $this, 'handle_portfolio_ajax_filter' ) );
+
+        // Register Shortcode
+        add_shortcode( 'smart_ajax_portfolio', array( $this, 'render_portfolio_shortcode' ) );
+    }
+
+    /**
+     * 1. Register Custom Post Type: Portfolio Project
+     */
+    public function register_portfolio_cpt() {
+        $labels = array(
+            'name'               => _x( 'Projects', 'post type general name', 'wp-ajax-portfolio' ),
+            'singular_name'      => _x( 'Project', 'post type singular name', 'wp-ajax-portfolio' ),
+            'menu_name'          => _x( 'Portfolio', 'admin menu', 'wp-ajax-portfolio' ),
+            'add_new'            => _x( 'Add New', 'project', 'wp-ajax-portfolio' ),
+            'add_new_item'       => __( 'Add New Project', 'wp-ajax-portfolio' ),
+            'edit_item'          => __( 'Edit Project', 'wp-ajax-portfolio' ),
+            'new_item'           => __( 'New Project', 'wp-ajax-portfolio' ),
+            'view_item'          => __( 'View Project', 'wp-ajax-portfolio' ),
+            'all_items'          => __( 'All Projects', 'wp-ajax-portfolio' ),
+            'search_items'       => __( 'Search Projects', 'wp-ajax-portfolio' ),
+            'not_found'          => __( 'No projects found.', 'wp-ajax-portfolio' ),
+            'not_found_in_trash' => __( 'No projects found in Trash.', 'wp-ajax-portfolio' )
+        );
+
+        $args = array(
+            'labels'             => $labels,
+            'public'             => true,
+            'publicly_queryable' => true,
+            'show_ui'            => true,
+            'show_in_menu'       => true,
+            'query_var'          => true,
+            'rewrite'            => array( 'slug' => 'portfolio' ),
+            'capability_type'    => 'post',
+            'has_archive'        => true,
+            'hierarchical'       => false,
+            'menu_position'      => 25,
+            'menu_icon'          => 'dashicons-portfolio', // Dashboard icon
+            'supports'           => array( 'title', 'editor', 'thumbnail', 'excerpt' ),
+            'show_in_rest'       => true, // Gutenberg support
+        );
+
+        register_post_type( 'portfolio_project', $args );
+    }
+
+    /**
+     * 2. Register Custom Taxonomy: Project Category
+     */
+    public function register_portfolio_taxonomy() {
+        $labels = array(
+            'name'              => _x( 'Project Categories', 'taxonomy general name', 'wp-ajax-portfolio' ),
+            'singular_name'     => _x( 'Category', 'taxonomy singular name', 'wp-ajax-portfolio' ),
+            'search_items'      => __( 'Search Categories', 'wp-ajax-portfolio' ),
+            'all_items'         => __( 'All Categories', 'wp-ajax-portfolio' ),
+            'parent_item'       => __( 'Parent Category', 'wp-ajax-portfolio' ),
+            'parent_item_colon' => __( 'Parent Category:', 'wp-ajax-portfolio' ),
+            'edit_item'         => __( 'Edit Category', 'wp-ajax-portfolio' ),
+            'update_item'       => __( 'Update Category', 'wp-ajax-portfolio' ),
+            'add_new_item'      => __( 'Add New Project Category', 'wp-ajax-portfolio' ),
+            'new_item_name'     => __( 'New Project Category Name', 'wp-ajax-portfolio' ),
+            'menu_name'         => __( 'Categories', 'wp-ajax-portfolio' ),
+        );
+
+        $args = array(
+            'hierarchical'      => true, // Acts like default Categories (has parents)
+            'labels'            => $labels,
+            'show_ui'           => true,
+            'show_admin_column' => true,
+            'query_var'         => true,
+            'rewrite'           => array( 'slug' => 'project-category' ),
+            'show_in_rest'      => true,
+        );
+
+        register_taxonomy( 'project_category', array( 'portfolio_project' ), $args );
+    }
+
+    /**
+     * 3. Add Custom Meta Boxes for Metadata
+     */
+    public function add_portfolio_meta_boxes() {
+        add_meta_box(
+            'portfolio_project_details',
+            __( 'Project Specifications', 'wp-ajax-portfolio' ),
+            array( $this, 'render_meta_box_html' ),
+            'portfolio_project',
+            'normal',
+            'high'
+        );
+    }
+
+    /**
+     * Render HTML of Custom Meta Box
+     */
+    public function render_meta_box_html( $post ) {
+        // Security Nonce to verify authority on saving
+        wp_nonce_field( 'save_portfolio_meta_action', 'portfolio_meta_nonce' );
+
+        // Fetch existing meta values safely
+        $client_name = get_post_meta( $post->ID, '_project_client_name', true );
+        $project_url = get_post_meta( $post->ID, '_project_url', true );
+
+        ?>
+        <div style="padding: 10px 0;">
+            <p>
+                <label for="project_client_name" style="display:block; font-weight:bold; margin-bottom:5px;">
+                    <?php esc_html_e( 'Client Name:', 'wp-ajax-portfolio' ); ?>
+                </label>
+                <input type="text" id="project_client_name" name="project_client_name" value="<?php echo esc_attr( $client_name ); ?>" class="large-text" placeholder="e.g. Google, Acme Corp" />
+            </p>
+            <p>
+                <label for="project_url" style="display:block; font-weight:bold; margin-bottom:5px;">
+                    <?php esc_html_e( 'Project Live URL:', 'wp-ajax-portfolio' ); ?>
+                </label>
+                <input type="url" id="project_url" name="project_url" value="<?php echo esc_url( $project_url ); ?>" class="large-text" placeholder="https://example.com" />
+            </p>
+        </div>
+        <?php
+    }
+
+    /**
+     * Save Meta Box Input securely
+     */
+    public function save_portfolio_meta_data( $post_id ) {
+        // Verify Nonce security token
+        if ( ! isset( $_POST['portfolio_meta_nonce'] ) || ! wp_verify_nonce( $_POST['portfolio_meta_nonce'], 'save_portfolio_meta_action' ) ) {
+            return;
+        }
+
+        // Prevent autosave overrides
+        if ( defined( 'DOING_AUTOSAVE' ) && DOING_AUTOSAVE ) {
+            return;
+        }
+
+        // Check user permissions
+        if ( ! current_user_can( 'edit_post', $post_id ) ) {
+            return;
+        }
+
+        // Save sanitized inputs
+        if ( isset( $_POST['project_client_name'] ) ) {
+            update_post_meta( $post_id, '_project_client_name', sanitize_text_field( $_POST['project_client_name'] ) );
+        }
+
+        if ( isset( $_POST['project_url'] ) ) {
+            update_post_meta( $post_id, '_project_url', esc_url_raw( $_POST['project_url'] ) );
+        }
+    }
+
+    /**
+     * 4. Enqueue Styles & AJAX Javascript files
+     */
+    public function enqueue_frontend_assets() {
+        // Register Tailwind CSS safely for modern responsive designs without layout conflicts
+        wp_register_style( 'tailwind-cdn', 'https://cdn.tailwindcss.com', array(), '3.3.0' );
+        wp_enqueue_style( 'tailwind-cdn' );
+
+        // Enqueue jQuery (bundled in WordPress core)
+        wp_enqueue_script( 'jquery' );
+
+        // Inject Inline custom styles for transition smoothness
+        $custom_css = "
+            .portfolio-card { transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1); }
+            .portfolio-card:hover { transform: translateY(-5px); }
+            .filter-btn.active { background-color: #3b82f6; color: white; border-color: #3b82f6; }
+            .portfolio-loader { display: none; border-top-color: #3b82f6; animation: spinner 1.5s linear infinite; }
+            @keyframes spinner { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+        ";
+        wp_add_inline_style( 'tailwind-cdn', $custom_css );
+
+        // Injected secure JS logic for handling asynchronous AJAX requests
+        $ajax_script = "
+            jQuery(document).ready(function($) {
+                $('.filter-btn').on('click', function(e) {
+                    e.preventDefault();
+                    var button = $(this);
+                    var category = button.data('slug');
+
+                    // UI Feedback Updates
+                    $('.filter-btn').removeClass('active');
+                    button.addClass('active');
+                    $('#portfolio-grid').css('opacity', '0.5');
+                    $('.portfolio-loader').show();
+
+                    // Perform Secure AJAX Call
+                    $.ajax({
+                        url: wp_portfolio_ajax.ajax_url,
+                        type: 'POST',
+                        dataType: 'json',
+                        data: {
+                            action: 'filter_portfolio',
+                            category: category,
+                            nonce: wp_portfolio_ajax.nonce
+                        },
+                        success: function(response) {
+                            $('.portfolio-loader').hide();
+                            $('#portfolio-grid').css('opacity', '1');
+                            if(response.success) {
+                                $('#portfolio-grid').html(response.data.html);
+                            } else {
+                                $('#portfolio-grid').html('<p class=\"col-span-3 text-center text-red-500\">Error loading projects.</p>');
+                            }
+                        },
+                        error: function() {
+                            $('.portfolio-loader').hide();
+                            $('#portfolio-grid').css('opacity', '1');
+                            $('#portfolio-grid').html('<p class=\"col-span-3 text-center text-red-500\">Network connection error.</p>');
+                        }
+                    });
+                });
+            });
+        ";
+        wp_add_inline_script( 'jquery', $ajax_script );
+
+        // Expose localization variables to scripts securely (AJAX Endpoint & Security Nonce Token)
+        wp_localize_script( 'jquery', 'wp_portfolio_ajax', array(
+            'ajax_url' => admin_url( 'admin-ajax.php' ),
+            'nonce'    => wp_create_nonce( 'portfolio_ajax_nonce_key' )
+        ));
+    }
+
+    /**
+     * 5. Shortcode: Display Interactive Portfolio Grid
+     */
+    public function render_portfolio_shortcode( $atts ) {
+        // Extract parameters safely
+        $atts = shortcode_atts( array(
+            'limit' => 6
+        ), $atts, 'smart_ajax_portfolio' );
+
+        // Fetch categories to render filters
+        $categories = get_terms( array(
+            'taxonomy'   => 'project_category',
+            'hide_empty' => true,
+        ));
+
+        // Fetch initial posts (All)
+        $query_args = array(
+            'post_type'      => 'portfolio_project',
+            'posts_per_page' => intval( $atts['limit'] ),
+            'post_status'    => 'publish',
+        );
+        $projects_query = new WP_Query( $query_args );
+
+        ob_start();
+        ?>
+        <div class="wp-smart-portfolio py-8 max-w-6xl mx-auto px-4">
+            <!-- Filter Bar -->
+            <div class="flex flex-wrap justify-center gap-2 mb-8">
+                <button class="filter-btn active px-4 py-2 border border-gray-300 rounded-full text-sm font-semibold transition" data-slug="all">
+                    <?php esc_html_e( 'All Projects', 'wp-ajax-portfolio' ); ?>
+                </button>
+                <?php if ( ! empty( $categories ) && ! is_wp_error( $categories ) ) : ?>
+                    <?php foreach ( $categories as $cat ) : ?>
+                        <button class="filter-btn px-4 py-2 border border-gray-300 rounded-full text-sm font-semibold transition" data-slug="<?php echo esc_attr( $cat->slug ); ?>">
+                            <?php echo esc_html( $cat->name ); ?>
+                        </button>
+                    <?php endforeach; ?>
+                <?php endif; ?>
+            </div>
+
+            <!-- Loader Spinner -->
+            <div class="flex justify-center my-4">
+                <div class="portfolio-loader loader ease-linear rounded-full border-4 border-t-4 border-gray-200 h-10 w-10"></div>
+            </div>
+
+            <!-- Responsive Dynamic CSS Grid -->
+            <div id="portfolio-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                <?php 
+                if ( $projects_query->have_posts() ) {
+                    while ( $projects_query->have_posts() ) {
+                        $projects_query->the_post();
+                        $this->render_project_card_html( get_the_ID() );
+                    }
+                    wp_reset_postdata();
+                } else {
+                    echo '<p class="text-center col-span-3 text-gray-500">' . esc_html__( 'No projects found in portfolio.', 'wp-ajax-portfolio' ) . '</p>';
+                }
+                ?>
+            </div>
+        </div>
+        <?php
+        return ob_get_clean();
+    }
+
+    /**
+     * Helper to render singular project card HTML
+     */
+    private function render_project_card_html( $post_id ) {
+        $thumbnail_url = get_the_post_thumbnail_url( $post_id, 'medium_large' ) ?: 'https://images.unsplash.com/photo-1460925895917-afdab827c52f?w=600&auto=format&fit=crop';
+        $client_name   = get_post_meta( $post_id, '_project_client_name', true ) ?: __( 'Internal Project', 'wp-ajax-portfolio' );
+        $project_url   = get_post_meta( $post_id, '_project_url', true );
+        ?>
+        <div class="portfolio-card bg-white rounded-xl shadow-md overflow-hidden border border-gray-100">
+            <div class="h-48 overflow-hidden relative">
+                <img class="w-full h-full object-cover" src="<?php echo esc_url( $thumbnail_url ); ?>" alt="<?php echo esc_attr( get_the_title( $post_id ) ); ?>">
+            </div>
+            <div class="p-6">
+                <span class="text-xs text-blue-500 font-bold uppercase tracking-wider">
+                    <?php echo esc_html( $client_name ); ?>
+                </span>
+                <h3 class="text-xl font-bold text-gray-800 mt-2 line-clamp-1">
+                    <?php echo esc_html( get_the_title( $post_id ) ); ?>
+                </h3>
+                <p class="text-gray-600 text-sm mt-2 line-clamp-2">
+                    <?php echo esc_html( wp_strip_all_tags( get_the_excerpt( $post_id ) ) ); ?>
+                </p>
+                <div class="mt-4 flex items-center justify-between">
+                    <?php if ( ! empty( $project_url ) ) : ?>
+                        <a href="<?php echo esc_url( $project_url ); ?>" target="_blank" rel="noopener" class="text-sm font-semibold text-blue-600 hover:text-blue-800 flex items-center">
+                            <?php esc_html_e( 'Visit Live Site', 'wp-ajax-portfolio' ); ?> &rarr;
+                        </a>
+                    <?php else: ?>
+                        <span class="text-xs text-gray-400 font-medium italic">
+                            <?php esc_html_e( 'Case Study Only', 'wp-ajax-portfolio' ); ?>
+                        </span>
+                    <?php endif; ?>
+                </div>
+            </div>
+        </div>
+        <?php
+    }
+
+    /**
+     * 6. AJAX Handler: Asynchronous Query processing securely
+     */
+    public function handle_portfolio_ajax_filter() {
+        // 1. Verify Request Security Nonce Tokens
+        if ( ! isset( $_POST['nonce'] ) || ! wp_verify_nonce( $_POST['nonce'], 'portfolio_ajax_nonce_key' ) ) {
+            wp_send_json_error( 'Security validation failed' );
+        }
+
+        // 2. Sanitize and validate inputs
+        $category = isset( $_POST['category'] ) ? sanitize_text_field( $_POST['category'] ) : 'all';
+
+        // 3. Build Safe Query Arguments
+        $args = array(
+            'post_type'      => 'portfolio_project',
+            'posts_per_page' => 12,
+            'post_status'    => 'publish'
+        );
+
+        if ( 'all' !== $category ) {
+            $args['tax_query'] = array(
+                array(
+                    'taxonomy' => 'project_category',
+                    'field'    => 'slug',
+                    'terms'    => $category,
+                ),
+            );
+        }
+
+        $query = new WP_Query( $args );
+        ob_start();
+
+        if ( $query->have_posts() ) {
+            while ( $query->have_posts() ) {
+                $query->the_post();
+                $this->render_project_card_html( get_the_ID() );
+            }
+            wp_reset_postdata();
+        } else {
+            echo '<p class="text-center col-span-3 text-gray-500 py-8">' . esc_html__( 'No projects found in this category.', 'wp-ajax-portfolio' ) . '</p>';
+        }
+
+        $html = ob_get_clean();
+
+        // 4. Send structured JSON payload response
+        wp_send_json_success( array( 'html' => $html ) );
+    }
+}
+
+// Instantiate the main execution class
+new WP_Smart_AJAX_Portfolio();
